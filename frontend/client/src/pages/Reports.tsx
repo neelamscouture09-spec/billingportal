@@ -43,7 +43,7 @@ type Item = {
 
 
 
-  size: string; category: string; supplierName: string | null; supplierCode: string | null;
+  category: string; supplierName: string | null; supplierCode: string | null;
 
 
 
@@ -908,7 +908,7 @@ export default function Reports() {
 
 
 
-      const itemsRows = [["Invoice number", "Invoice date/time IST", "Product", "Barcode", "Size", "Category", "Supplier", "Supplier code", "Quantity", "Unit price (₹)", "Original amount (₹)", "Discount type", "Discount input", "Product discount (₹)", "Net amount (₹)"],
+      const itemsRows = [["Invoice number", "Invoice date/time IST", "Product", "Barcode", "Category", "Supplier", "Supplier code", "Quantity", "Unit price (₹)", "Original amount (₹)", "Discount type", "Discount input", "Product discount (₹)", "Net amount (₹)"],
 
 
 
@@ -920,7 +920,7 @@ export default function Reports() {
 
 
 
-          item.barcode, item.size, item.category, item.supplierName || "", item.supplierCode || "",
+          item.barcode, item.category, item.supplierName || "", item.supplierCode || "",
 
 
 
@@ -1580,7 +1580,7 @@ export default function Reports() {
 
 
 
-              <thead><tr><th>PRODUCT</th><th>SIZE / BARCODE</th><th>SUPPLIER</th><th>QTY</th><th>UNIT PRICE</th><th>ORIGINAL</th><th>PRODUCT DISC.</th><th>NET</th></tr></thead>
+              <thead><tr><th>PRODUCT</th><th>BARCODE</th><th>SUPPLIER</th><th>QTY</th><th>UNIT PRICE</th><th>ORIGINAL</th><th>PRODUCT DISC.</th><th>NET</th></tr></thead>
 
 
 
@@ -1592,7 +1592,7 @@ export default function Reports() {
 
 
 
-                <td>{item.size}<div className="table-sub">{item.barcode}</div></td>
+                <td>{item.barcode}</td>
 
 
 

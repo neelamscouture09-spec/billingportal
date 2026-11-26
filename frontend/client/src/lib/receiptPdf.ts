@@ -6,7 +6,6 @@ const TIME_ZONE = "Asia/Kolkata";
 export type ReceiptItem = {
   productName: string;
   barcode: string;
-  size?: string | null;
   quantity: number;
   unitPricePaise: number;
   productDiscountPaise: number;
@@ -258,7 +257,7 @@ export async function buildReceiptPdf(invoice: ReceiptInvoice, includeBackground
 
     draw("#", left + 1, headerY);
 
-    draw("PRODUCT / SIZE / BARCODE", 14, headerY);
+    draw("PRODUCT / BARCODE", 14, headerY);
 
     // Fixed, non-overlapping table columns (all distances in millimetres).
     // Product details end by 71 mm; each number is right-aligned to its own
@@ -317,11 +316,11 @@ export async function buildReceiptPdf(invoice: ReceiptInvoice, includeBackground
 
       if (productLines.length === 1) {
 
-        draw(`${item.size ? `${item.size} | ` : ""}${item.barcode || "-"}`.slice(0, 40), columns.productStart, detailY);
+        draw((item.barcode || "-").slice(0, 40), columns.productStart, detailY);
 
       } else {
 
-        draw(`${item.size ? `${item.size} | ` : ""}${item.barcode || "-"}`.slice(0, 25), columns.productStart + 26, rowTop + 7.8);
+        draw((item.barcode || "-").slice(0, 25), columns.productStart + 26, rowTop + 7.8);
 
       }
 

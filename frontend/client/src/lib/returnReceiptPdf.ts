@@ -280,7 +280,7 @@
      draw("#", left + 1, headerY);
 
      draw(
-       "PRODUCT / SIZE / BARCODE",
+       "PRODUCT / BARCODE",
        column.productStart,
        headerY
      );

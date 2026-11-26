@@ -1664,7 +1664,7 @@ export default function Home() {
           </div>
 
           <div className="cart-table-head cart-grid-refined">
-            <span>PRODUCT</span><span>SIZE / CODE</span><span>QUANTITY</span><span>AMOUNT</span><span />
+            <span>PRODUCT</span><span>STOCK / BARCODE</span><span>QUANTITY</span><span>AMOUNT</span><span />
           </div>
           <div className="cart-list cart-list-refined">
             {cart.length === 0 ? (

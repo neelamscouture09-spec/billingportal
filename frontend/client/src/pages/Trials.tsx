@@ -144,7 +144,7 @@ async function downloadTrialReceipt(trial: Trial) {
     pdf.setFont("helvetica", "bold");
     pdf.setFontSize(6.9);
     draw("#", left + 1, headerY);
-    draw("PRODUCT / SIZE / BARCODE", 14, headerY);
+    draw("PRODUCT / BARCODE", 14, headerY);
     draw("QTY", 92, headerY, "right");
     draw("RATE", 110, headerY, "right");
     draw("DISC.", 126, headerY, "right");
@@ -164,7 +164,7 @@ async function downloadTrialReceipt(trial: Trial) {
       pdf.text(nameLines, 14, y + (nameLines.length === 2 ? 3 : 3.5));
       pdf.setFontSize(6.0);
       const itemStatus = trial.status === "OPEN" ? "ON TRIAL" : item.status;
-      const details = `${item.size || "-"} | ${item.barcode || "-"} | ${itemStatus}`;
+      const details = `${item.barcode || "-"} | ${itemStatus}`;
       if (nameLines.length === 1) draw(details.slice(0, 55), 14, y + 7);
       else draw(details.slice(0, 32), 45, y + 7.8);
       pdf.setFontSize(6.6);
