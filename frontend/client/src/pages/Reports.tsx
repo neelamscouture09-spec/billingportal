@@ -80,6 +80,7 @@ type Invoice = {
 
 
   subtotalPaise: number; productDiscountPaise: number; billDiscountPaise: number; returnedDiscountPaise?: number;
+  returnReceiptNumber?: string | null;
 
 
 

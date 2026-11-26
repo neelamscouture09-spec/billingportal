@@ -1,6 +1,7 @@
 // backend/app/api/checkout/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "../../../generated/prisma/client";
+import { returnReceiptNumber } from "../../../lib/returnReceipt";
 import { prisma } from "../../../lib/prisma";
 import { corsHeaders, corsOptions } from "../../../lib/cors";
 
@@ -24,7 +25,7 @@ type CheckoutBody = {
   billDiscountMode: Mode;
   // fixed = amount in paise, percent = percentage (e.g. 10.5)
   billDiscountValue: number;
-  // returned merchandise credit, amount in paise; optional for older POS clients
+  returnBatchId?: string;
   returnedDiscountPaise?: number;
   tenders: { method: string; amountPaise: number }[];
 };
@@ -88,6 +89,8 @@ function validate(value: unknown): CheckoutBody {
     throw new CheckoutError("Invalid bill discount value; fixed must be paise, percent up to 100");
   if (b.returnedDiscountPaise !== undefined && !isNonnegativeInteger(b.returnedDiscountPaise))
     throw new CheckoutError("returnedDiscountPaise must be a non-negative integer amount in paise");
+  if (b.returnBatchId !== undefined && (typeof b.returnBatchId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(b.returnBatchId)))
+    throw new CheckoutError("Invalid return receipt ID");
   if (!Array.isArray(b.tenders) || b.tenders.length > PAYMENT_METHODS.size)
     throw new CheckoutError("Invalid payment methods");
   const methods = new Set<string>();
@@ -119,7 +122,7 @@ function safe(value: bigint) {
 
 // This one serializer is used for both POST success and GET, so item-level
 // discounts and totals are identical regardless of which endpoint was called.
-function serialize(invoice: SavedInvoice) {
+function serialize(invoice: SavedInvoice, batchId: string | null = null) {
   const items = invoice.items.map(item => ({
     id: item.id,
     productId: item.productId,
@@ -169,6 +172,7 @@ function serialize(invoice: SavedInvoice) {
     billDiscountValue: invoice.billDiscountValue.toString(),
     billDiscountPaise: safe(invoice.billDiscountPaise),
     returnedDiscountPaise: safe(invoice.returnedDiscountPaise),
+    returnReceiptNumber: batchId ? returnReceiptNumber(batchId) : null,
     totalDiscountPaise: safe(invoice.totalDiscountPaise),
     totalPaise: safe(invoice.totalPaise),
     paidPaise: safe(invoice.paidPaise),
@@ -177,6 +181,15 @@ function serialize(invoice: SavedInvoice) {
     items,
     tenders,
   };
+}
+
+async function serializeSaved(invoice: SavedInvoice) {
+  const credit = invoice.returnedDiscountPaise > BigInt(0)
+    ? await prisma.returnCredit.findUnique({
+      where: { usedByInvoiceId: invoice.id }, select: { batchId: true },
+    })
+    : null;
+  return serialize(invoice, credit?.batchId);
 }
 
 async function existingByRequestId(requestId: string) {
@@ -195,7 +208,7 @@ export async function POST(req: NextRequest) {
   }
   try {
     const prior = await existingByRequestId(body.requestId);
-    if (prior) return json(req, { success: true, alreadyProcessed: true, purchase: serialize(prior) });
+    if (prior) return json(req, { success: true, alreadyProcessed: true, purchase: await serializeSaved(prior) });
   } catch (error) {
     console.error("[CHECKOUT LOOKUP]", error);
     return json(req, { success: false, error: "Unable to verify checkout request ID" }, 503);
@@ -203,7 +216,14 @@ export async function POST(req: NextRequest) {
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const invoice = await prisma.$transaction(async tx => {
+      const result = await prisma.$transaction(async tx => {
+        const prior = await tx.checkoutInvoice.findUnique({
+          where: { requestId: body.requestId }, include: { items: true, tenders: true },
+        });
+        if (prior) return { invoice: prior, alreadyProcessed: true as const };
+        if (body.returnedDiscountPaise)
+          throw new CheckoutError("Select a return receipt to apply return credit");
+
         const products = await tx.product.findMany({
           where: { id: { in: body.items.map(i => i.productId) } },
           include: { supplierCode: { include: { supplier: true } } },
@@ -245,9 +265,14 @@ export async function POST(req: NextRequest) {
           : decimalPercent(afterProducts, body.billDiscountValue);
         if (billDiscount > afterProducts) throw new CheckoutError("Bill discount exceeds available amount");
         const afterBill = afterProducts - billDiscount;
-        const returnedDiscount = BigInt(body.returnedDiscountPaise ?? 0);
+        const credit = body.returnBatchId
+          ? await tx.returnCredit.findUnique({ where: { batchId: body.returnBatchId } })
+          : null;
+        if (body.returnBatchId && (!credit || credit.usedAt || credit.usedByInvoiceId || credit.amountPaise <= BigInt(0)))
+          throw new CheckoutError("This return receipt is unavailable. Remove it and search again.", 409);
+        const returnedDiscount = credit?.amountPaise ?? BigInt(0);
         if (returnedDiscount > afterBill)
-          throw new CheckoutError("Returned discount cannot exceed amount remaining after other discounts");
+          throw new CheckoutError("The bill after discounts must cover the full return credit");
         const totalDiscount = productDiscount + billDiscount + returnedDiscount;
         const total = subtotal - totalDiscount;
         const paid = body.tenders.reduce((s, t) => s + BigInt(t.amountPaise), BigInt(0));
@@ -279,7 +304,7 @@ export async function POST(req: NextRequest) {
           update: { lastNumber: { increment: 1 } },
         });
         const invoiceNumber = `NEEL-${invoiceDateKey}-${String(counter.lastNumber).padStart(3, "0")}`;
-        return tx.checkoutInvoice.create({
+        const saved = await tx.checkoutInvoice.create({
           data: {
             requestId: body.requestId, invoiceNumber, invoiceDate, invoiceDateKey,
             invoiceSequence: counter.lastNumber,
@@ -323,15 +348,25 @@ export async function POST(req: NextRequest) {
           },
           include: { items: true, tenders: true },
         });
+        if (credit) {
+          const claimed = await tx.returnCredit.updateMany({
+            where: { id: credit.id, usedAt: null, usedByInvoiceId: null },
+            data: { usedAt: invoiceDate, usedByInvoiceId: saved.id },
+          });
+          if (claimed.count !== 1) throw new CheckoutError("This return receipt has already been claimed", 409);
+        }
+        return { invoice: saved, batchId: credit?.batchId, alreadyProcessed: false as const };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 15000, timeout: 60000 });
-      return json(req, { success: true, message: "Payment completed", purchase: serialize(invoice) }, 201);
+      if (result.alreadyProcessed)
+        return json(req, { success: true, alreadyProcessed: true, purchase: await serializeSaved(result.invoice) });
+      return json(req, { success: true, message: "Payment completed", purchase: serialize(result.invoice, result.batchId) }, 201);
     } catch (error) {
       const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : null;
       if (code === "P2034" && attempt < 2) continue;
       if (code === "P2002") {
         try {
           const prior = await existingByRequestId(body.requestId);
-          if (prior) return json(req, { success: true, alreadyProcessed: true, purchase: serialize(prior) });
+          if (prior) return json(req, { success: true, alreadyProcessed: true, purchase: await serializeSaved(prior) });
         } catch (lookupError) {
           console.error("[CHECKOUT CONFLICT LOOKUP]", lookupError);
         }
@@ -358,7 +393,7 @@ export async function GET(req: NextRequest) {
       include: { items: true, tenders: true },
     });
     if (!invoice) return json(req, { success: false, error: "Invoice not found" }, 404);
-    return json(req, { success: true, invoice: serialize(invoice) });
+    return json(req, { success: true, invoice: await serializeSaved(invoice) });
   } catch (error) {
     console.error("[CHECKOUT GET]", error);
     return json(req, { success: false, error: "Unable to retrieve invoice" }, 500);

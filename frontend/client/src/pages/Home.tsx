@@ -144,6 +144,14 @@ type Customer = {
 
 };
 
+type ReturnReceiptSuggestion = {
+  id: string;
+  returnNumber: string;
+  createdAt: string;
+  settlementPaise: number;
+  status: "PENDING" | "CLAIMED" | "LEGACY_NO_CREDIT";
+};
+
 type CheckoutResult = {
 
   id: string | number;
@@ -160,6 +168,7 @@ type CheckoutResult = {
 
 
 
+  returnReceiptNumber?: string | null;
   returnedDiscountPaise: number;
 
 
@@ -224,7 +233,7 @@ type StoredDraft = {
 
 
 
-  returnedDiscountValue: string;
+  returnReceipt?: ReturnReceiptSuggestion;
 
 
 
@@ -266,7 +275,7 @@ function readDraft(): StoredDraft | null {
 
       Number.isSafeInteger(line.discountPaise) && line.discountPaise >= 0
 
-    ).map(line => ({
+    ).map<CartLine>(line => ({
 
       ...line,
 
@@ -302,7 +311,10 @@ function readDraft(): StoredDraft | null {
 
       billValue: typeof draft.billValue === "string" ? draft.billValue : "",
 
-      returnedDiscountValue: typeof draft.returnedDiscountValue === "string" ? draft.returnedDiscountValue : "",
+      returnReceipt: draft.returnReceipt?.status === "PENDING" &&
+        typeof draft.returnReceipt.id === "string" && typeof draft.returnReceipt.returnNumber === "string" &&
+        Number.isSafeInteger(draft.returnReceipt.settlementPaise) && draft.returnReceipt.settlementPaise > 0
+        ? draft.returnReceipt : undefined,
 
       selectedMethods: Array.isArray(draft.selectedMethods) && draft.selectedMethods.length
 
@@ -473,7 +485,45 @@ export default function Home() {
 
 
 
-  const [returnedDiscountValue, setReturnedDiscountValue] = useState(() => draftOnLoad.current?.returnedDiscountValue ?? "");
+  const [trialMode, setTrialMode] = useState(() => draftOnLoad.current?.trialMode ?? false);
+  const [returnReceipt, setReturnReceipt] = useState(() => draftOnLoad.current?.returnReceipt);
+  const [returnSearch, setReturnSearch] = useState("");
+  const [receiptSuggestions, setReceiptSuggestions] = useState<ReturnReceiptSuggestion[]>([]);
+  const [receiptSearchStatus, setReceiptSearchStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
+
+  useEffect(() => {
+    const query = returnSearch.trim();
+    if (trialMode || returnReceipt || !/^(?:ret[- ]?)?[a-f0-9]{2,8}$/i.test(query)) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await requestJson<{ suggestions: ReturnReceiptSuggestion[] }>(
+          "/api/returns?receiptSearch=" + encodeURIComponent(query), { signal: controller.signal }
+        );
+        if (!controller.signal.aborted) {
+          setReceiptSuggestions(result.suggestions);
+          setReceiptSearchStatus("done");
+        }
+      } catch {
+        if (!controller.signal.aborted) setReceiptSearchStatus("error");
+      }
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [returnSearch, returnReceipt, trialMode]);
+
+  function changeReturnSearch(value: string) {
+    setReturnSearch(value);
+    setReceiptSuggestions([]);
+    setReceiptSearchStatus(/^(?:ret[- ]?)?[a-f0-9]{2,8}$/i.test(value.trim()) ? "loading" : "idle");
+  }
+
+  function clearReturnReceipt() {
+    setReturnReceipt(undefined);
+    changeReturnSearch("");
+  }
 
   const [selectedMethods, setSelectedMethods] = useState<TenderMethod[]>(() => draftOnLoad.current?.selectedMethods ?? ["Cash"]);
 
@@ -481,7 +531,6 @@ export default function Home() {
 
   const [autoCash, setAutoCash] = useState(() => draftOnLoad.current?.autoCash ?? true);
 
-  const [trialMode, setTrialMode] = useState(() => draftOnLoad.current?.trialMode ?? false);
 
   const [trialSuccess, setTrialSuccess] = useState<{ trialNumber: string; paidPaise: number; balancePaise: number } | null>(null);
 
@@ -510,6 +559,7 @@ export default function Home() {
 
     billDiscountPaise: number;
 
+    returnReceiptNumber?: string | null;
     returnedDiscountPaise: number;
 
     totalDiscountPaise: number;
@@ -660,11 +710,9 @@ export default function Home() {
 
   const afterBillDiscount = Math.max(0, afterProductDiscount - billDiscountPaise);
 
-  const rawReturnedDiscountPaise = /^\d+(\.\d{1,2})?$/.test(returnedDiscountValue.trim() || "0")
-
-    ? toPaise(returnedDiscountValue || "0") : 0;
-
-  const returnedDiscountPaise = Math.min(afterBillDiscount, Math.max(0, rawReturnedDiscountPaise));
+  const selectedCreditPaise = returnReceipt?.settlementPaise ?? 0;
+  const creditExceedsBill = selectedCreditPaise > afterBillDiscount;
+  const returnedDiscountPaise = trialMode || creditExceedsBill ? 0 : selectedCreditPaise;
 
   const totalDiscountPaise = productDiscountPaise + billDiscountPaise + returnedDiscountPaise;
 
@@ -676,9 +724,10 @@ export default function Home() {
 
   );
 
-  const remainingPaise = Math.max(0, totalPaise - paidPaise);
+  const amountTenderedPaise = !trialMode && totalPaise === 0 ? 0 : paidPaise;
+  const remainingPaise = Math.max(0, totalPaise - amountTenderedPaise);
 
-  const changePaise = Math.max(0, paidPaise - totalPaise);
+  const changePaise = Math.max(0, amountTenderedPaise - totalPaise);
 
   const matchingProducts = useMemo(() => {
 
@@ -716,7 +765,7 @@ export default function Home() {
 
   }, [autoCash, selectedMethods, totalPaise, trialMode]);
 
-  // Persist the complete working draft after every change, including discounts.
+  // Preserve the selected receipt with the working bill.
 
   // A page navigation unmounts this component; localStorage restores it on return.
 
@@ -726,7 +775,7 @@ export default function Home() {
 
       const draft: StoredDraft = {
 
-        requestId: checkoutRequestId, cart, customer, billMode, billValue, returnedDiscountValue,
+        requestId: checkoutRequestId, cart, customer, billMode, billValue, returnReceipt,
 
         selectedMethods, tenderAmounts, autoCash, trialMode,
 
@@ -740,7 +789,7 @@ export default function Home() {
 
     }
 
-  }, [checkoutRequestId, cart, customer, billMode, billValue, returnedDiscountValue, selectedMethods, tenderAmounts, autoCash, trialMode]);
+  }, [checkoutRequestId, cart, customer, billMode, billValue, returnReceipt, selectedMethods, tenderAmounts, autoCash, trialMode]);
 
   const addProduct = useCallback((product: Product) => {
 
@@ -1095,16 +1144,11 @@ export default function Home() {
 
     }
 
-    if (returnedDiscountValue.trim() && !/^\d+(\.\d{1,2})?$/.test(returnedDiscountValue.trim())) {
-
-      return toast.error("Enter a valid returned discount amount in rupees");
-
+    if (!trialMode && !returnReceipt && returnSearch.trim()) {
+      return toast.error("Select a return receipt or clear the search");
     }
-
-    if (rawReturnedDiscountPaise > afterBillDiscount) {
-
-      return toast.error("Returned discount cannot exceed the amount after product and bill discounts");
-
+    if (!trialMode && creditExceedsBill) {
+      return toast.error("The bill after discounts must cover the full return credit");
     }
 
     if (billDiscountPaise > afterProductDiscount) {
@@ -1136,7 +1180,7 @@ export default function Home() {
 
     }
 
-    if (trialMode && returnedDiscountPaise > 0) {
+    if (trialMode && returnReceipt) {
 
       return toast.error("Returned merchandise credit cannot be used on an open trial");
 
@@ -1178,7 +1222,7 @@ export default function Home() {
 
         .map(method => ({ method, amountPaise: toPaise(tenderAmounts[method] || "0") }))
 
-        .filter(entry => entry.amountPaise > 0);
+        .filter(entry => entry.amountPaise > 0 && (trialMode || totalPaise > 0));
 
       if (trialMode) {
 
@@ -1230,7 +1274,7 @@ export default function Home() {
 
         setCart([]); setCustomer(emptyCustomer);
 
-        setBillMode("percent"); setBillValue(""); setReturnedDiscountValue("");
+        setBillMode("percent"); setBillValue(""); clearReturnReceipt();
 
         setSelectedMethods(["Cash"]); setTenderAmounts({ Cash: "0" });
 
@@ -1278,7 +1322,7 @@ export default function Home() {
 
 
 
-          returnedDiscountPaise,
+          returnBatchId: returnReceipt?.id,
 
 
 
@@ -1312,6 +1356,7 @@ export default function Home() {
 
         billDiscountPaise: saved.billDiscountPaise,
 
+        returnReceiptNumber: saved.returnReceiptNumber,
         returnedDiscountPaise: saved.returnedDiscountPaise,
 
         totalDiscountPaise: saved.totalDiscountPaise,
@@ -1350,7 +1395,7 @@ export default function Home() {
 
       setBillValue("");
 
-      setReturnedDiscountValue("");
+      clearReturnReceipt();
 
       toast.success("Bill saved successfully");
 
@@ -1406,6 +1451,10 @@ export default function Home() {
     <RetailLayout>
 
         <style>{`
+          .return-credit-control { display: grid; gap: 6px; margin: 10px 0; }
+          .return-credit-control input { width: 100%; padding: 8px; border: 1px solid currentColor; border-radius: 6px; }
+          .return-credit-control ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 14rem; overflow: auto; }
+          .return-credit-control li button { width: 100%; display: flex; gap: 6px; justify-content: space-between; flex-wrap: wrap; }
           /* POS cart grid: consistent columns and no overlapping content */
           .cart-panel .cart-grid-refined {
             display: grid !important;
@@ -1506,7 +1555,7 @@ export default function Home() {
 
               setTenderAmounts({ Cash: "0" });
 
-              setReturnedDiscountValue("");
+              clearReturnReceipt();
 
             }
 
@@ -1713,15 +1762,43 @@ export default function Home() {
 
               </div><strong className="discount-value">− {formatINR(billDiscountPaise)}</strong></div>
 
-              {!trialMode && <div className="bill-discount-row"><span>Returned discount (₹)</span><div className="bill-discount-control">
-
-                <input aria-label="Returned discount in rupees" type="number" min="0" step="0.01"
-
-                  value={returnedDiscountValue} onChange={event => setReturnedDiscountValue(event.target.value)}
-
-                  placeholder="0.00" />
-
-              </div><strong className="discount-value">− {formatINR(returnedDiscountPaise)}</strong></div>}
+              {!trialMode && <section className="return-credit-control">
+                <label htmlFor="billing-return-receipt">Return receipt number</label>
+                <input id="billing-return-receipt" autoComplete="off" placeholder="RET-..."
+                  value={returnReceipt?.returnNumber ?? returnSearch}
+                  readOnly={!!returnReceipt} onChange={event => changeReturnSearch(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === "Escape") clearReturnReceipt();
+                    if (event.key === "ArrowDown" && !returnReceipt) {
+                      event.preventDefault();
+                      document.querySelector<HTMLButtonElement>("#billing-return-suggestions button:not(:disabled)")?.focus();
+                    }
+                  }} />
+                {returnReceipt ? <>
+                  <div><span>Receipt value</span><strong>{formatINR(selectedCreditPaise)}</strong></div>
+                  <button type="button" className="btn-outline" onClick={clearReturnReceipt}>Remove receipt</button>
+                  {creditExceedsBill && <p role="alert">The bill after discounts must cover the full return credit.</p>}
+                </> : <>
+                  <div role="status">
+                    {receiptSearchStatus === "loading" && "Searching receipts..."}
+                    {receiptSearchStatus === "done" && !receiptSuggestions.length && "No matching return receipts."}
+                    {receiptSearchStatus === "error" && "Could not search receipts. Edit the number to try again."}
+                  </div>
+                  {receiptSuggestions.length > 0 && <ul id="billing-return-suggestions" aria-label="Matching return receipts">
+                    {receiptSuggestions.map(receipt => <li key={receipt.id}>
+                      <button type="button" className="btn-outline"
+                        disabled={receipt.status !== "PENDING" || receipt.settlementPaise <= 0}
+                        onClick={() => { setReturnReceipt(receipt); changeReturnSearch(""); }}>
+                        <strong>{receipt.returnNumber}</strong>
+                        <span>{new Date(receipt.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}</span>
+                        <span>{formatINR(receipt.settlementPaise)}</span>
+                        <span>{receipt.status === "CLAIMED" ? "Claimed" : receipt.settlementPaise <= 0 ? "No credit" : "Pending claim"}</span>
+                      </button>
+                    </li>)}
+                  </ul>}
+                </>}
+              </section>}
+              {!trialMode && returnReceipt && <div><span>Return credit applied</span><strong className="discount-value">- {formatINR(returnedDiscountPaise)}</strong></div>}
 
             </div>
 
@@ -1731,7 +1808,7 @@ export default function Home() {
 
               </div>
 
-              <div className="bill-total"><span>Final payable</span><strong>{formatINR(totalPaise)}</strong></div>
+              <div className="bill-total"><span>{returnReceipt && !trialMode ? "Remaining amount to pay" : "Final payable"}</span><strong>{formatINR(totalPaise)}</strong></div>
 
             {trialMode && <div className="panel" style={{ padding: 12, marginTop: 10, display: "grid", gap: 6 }}>
 
@@ -1745,6 +1822,7 @@ export default function Home() {
 
             </div>}
 
+            {(trialMode || totalPaise > 0) ? <>
             <div className="payment-heading"><div><h3>Payment method</h3><span>Split across multiple methods</span></div><span className="secure-label"><CreditCard size={13} /> TENDER</span></div>
 
             <div className="payment-methods">
@@ -1775,13 +1853,15 @@ export default function Home() {
 
             )}
 
+            </> : <p>No payment required.</p>}
+
             <div className={`payment-balance ${remainingPaise > 0 ? "balance-due" : "balance-paid"}`}>
 
               <span>{remainingPaise > 0 ? "Payment remaining" : changePaise > 0 ? "Change due" : "Balance"}</span><strong>{formatINR(remainingPaise || changePaise)}</strong>
 
             </div>
 
-            <div className="paid-line"><span>Total paid</span><strong>{formatINR(paidPaise)}</strong></div>
+            <div className="paid-line"><span>Total paid</span><strong>{formatINR(amountTenderedPaise)}</strong></div>
 
             <Button className="complete-payment" onClick={finishPayment} disabled={checkoutPending || !cart.length}>
 
@@ -1867,15 +1947,15 @@ export default function Home() {
 
               <div><span>Bill discount</span><strong>−{formatINR(billDiscountPaise)}</strong></div>
 
-                {!trialMode && <div><span>Returned discount (return credit)</span><strong>−{formatINR(returnedDiscountPaise)}</strong></div>}
+                {!trialMode && returnReceipt && <div><span>Return credit {returnReceipt.returnNumber}</span><strong>−{formatINR(returnedDiscountPaise)}</strong></div>}
 
                 <div><span>{trialMode ? "Total discounts" : "Total discounts + return credit"}</span><strong>−{formatINR(trialMode ? productDiscountPaise + billDiscountPaise : totalDiscountPaise)}</strong></div>
 
               <div className="grand"><span>Final payable</span><strong>{formatINR(totalPaise)}</strong></div>
 
-              {selectedMethods.map(method => <div key={method}><span>{method}</span><strong>{formatINR(toPaise(tenderAmounts[method] || "0"))}</strong></div>)}
+              {(trialMode || totalPaise > 0) && selectedMethods.map(method => <div key={method}><span>{method}</span><strong>{formatINR(toPaise(tenderAmounts[method] || "0"))}</strong></div>)}
 
-              <div><span>Total paid</span><strong>{formatINR(paidPaise)}</strong></div>
+              <div><span>Total paid</span><strong>{formatINR(amountTenderedPaise)}</strong></div>
 
               <div><span>Remaining balance</span><strong>{formatINR(remainingPaise)}</strong></div>
 
@@ -1955,7 +2035,7 @@ export default function Home() {
 
                 <div><span>Bill discount</span><strong>− {formatINR(successInfo.billDiscountPaise)}</strong></div>
 
-                <div><span>Returned discount (return credit)</span><strong>− {formatINR(successInfo.returnedDiscountPaise)}</strong></div>
+                <div><span>Return credit {successInfo.returnReceiptNumber}</span><strong>− {formatINR(successInfo.returnedDiscountPaise)}</strong></div>
 
               <div><span>Total discount</span><strong>− {formatINR(successInfo.totalDiscountPaise)}</strong></div>
 

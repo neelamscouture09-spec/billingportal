@@ -1,5 +1,6 @@
 // backend/app/api/reports/sales/route.ts
 import { NextRequest, NextResponse } from "next/server";
+import { returnReceiptNumber } from "../../../../lib/returnReceipt";
 import { prisma } from "../../../../lib/prisma";
 import { corsHeaders, corsOptions } from "../../../../lib/cors";
 
@@ -64,6 +65,13 @@ export async function GET(request: NextRequest) {
       orderBy: [{ invoiceDate: "desc" }, { invoiceSequence: "desc" }],
     });
 
+    const creditedInvoiceIds = invoices.filter(invoice => invoice.returnedDiscountPaise > BigInt(0)).map(invoice => invoice.id);
+    const credits = creditedInvoiceIds.length ? await prisma.returnCredit.findMany({
+      where: { usedByInvoiceId: { in: creditedInvoiceIds } },
+      select: { usedByInvoiceId: true, batchId: true },
+    }) : [];
+    const receiptNumbers = new Map(credits.map(credit => [credit.usedByInvoiceId, returnReceiptNumber(credit.batchId)]));
+
     const rows = invoices.map(invoice => ({
       id: invoice.id,
       invoiceNumber: invoice.invoiceNumber,
@@ -78,6 +86,7 @@ export async function GET(request: NextRequest) {
       productDiscountPaise: money(invoice.productDiscountPaise),
       billDiscountPaise: money(invoice.billDiscountPaise),
       returnedDiscountPaise: money(invoice.returnedDiscountPaise),
+      returnReceiptNumber: receiptNumbers.get(invoice.id) ?? null,
       totalDiscountPaise: money(invoice.totalDiscountPaise),
       totalPaise: money(invoice.totalPaise),
       paidPaise: money(invoice.paidPaise),

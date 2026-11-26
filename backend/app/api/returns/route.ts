@@ -2,6 +2,7 @@
 // A newly saved return stores a single-use credit, which the cashier manually types at POS.
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "../../../generated/prisma/client";
+import { returnReceiptNumber } from "../../../lib/returnReceipt";
 import { prisma } from "../../../lib/prisma";
 import { corsHeaders, corsOptions } from "../../../lib/cors";
 
@@ -161,7 +162,7 @@ function serializeBatch(batch: {
     const returnedOldCredit = sum(p => p.prev);
     return {
         id: batch.id,
-        returnNumber: `RET-${batch.id.slice(0, 8).toUpperCase()}`,
+        returnNumber: returnReceiptNumber(batch.id),
         createdAt: batch.createdAt.toISOString(),
         invoiceNumber: batch.invoice.invoiceNumber,
         invoiceDate: batch.invoice.invoiceDate.toISOString(),
@@ -181,7 +182,7 @@ function serializeBatch(batch: {
         returnedPreviouslyAppliedCreditPaise: returnedOldCredit,
         settlementPaise: settlement,
         isLegacyStockOnly: !batch.credit,
-        status: !batch.credit ? "LEGACY_NO_CREDIT" : batch.credit.usedAt ? "CLAIMED" : "PENDING",
+        status: !batch.credit ? "LEGACY_NO_CREDIT" : batch.credit.usedAt || batch.credit.usedByInvoiceId ? "CLAIMED" : "PENDING",
         claimedAt: batch.credit?.usedAt?.toISOString() ?? null,
         items: parts.map(({ item, line, gross, productDiscount, net, bill, prev }) => ({
             id: item.id,
@@ -207,14 +208,43 @@ export async function GET(req: NextRequest) {
     const search = req.nextUrl.searchParams.get("search")?.trim() ?? "";
     const invoiceNumber = req.nextUrl.searchParams.get("invoiceNumber")?.trim() ?? "";
     const history = req.nextUrl.searchParams.get("history") === "1";
+    const receiptSearch = req.nextUrl.searchParams.get("receiptSearch");
     try {
+        if (receiptSearch !== null) {
+            const prefix = receiptSearch.trim().toLowerCase().replace(/^ret[- ]?/, "");
+            if (!/^[a-f0-9]{2,8}$/.test(prefix))
+                return json(req, { success: true, suggestions: [] });
+            const matches = await prisma.returnBatch.findMany({
+                where: { id: { startsWith: prefix, mode: "insensitive" } },
+                select: {
+                    id: true, createdAt: true,
+                    credit: { select: { amountPaise: true, usedAt: true, usedByInvoiceId: true } },
+                },
+                orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+                take: 12,
+            });
+            return json(req, { success: true, suggestions: matches.map(({ id, createdAt, credit }) => ({
+                id, createdAt, returnNumber: returnReceiptNumber(id),
+                settlementPaise: credit ? safe(credit.amountPaise) : 0,
+                status: !credit ? "LEGACY_NO_CREDIT" : credit.usedAt || credit.usedByInvoiceId ? "CLAIMED" : "PENDING",
+            })) });
+        }
         if (history) {
             const batches = await prisma.returnBatch.findMany({
                 include: batchInclude,
                 orderBy: { createdAt: "desc" },
                 take: 300,
             });
-            return json(req, { success: true, returns: batches.map(serializeBatch) });
+            const invoiceIds = batches.flatMap(batch => batch.credit?.usedByInvoiceId ? [batch.credit.usedByInvoiceId] : []);
+            const invoices = invoiceIds.length ? await prisma.checkoutInvoice.findMany({
+                where: { id: { in: invoiceIds } },
+                select: { id: true, invoiceNumber: true },
+            }) : [];
+            const invoiceNumbers = new Map(invoices.map(invoice => [invoice.id, invoice.invoiceNumber]));
+            return json(req, { success: true, returns: batches.map(batch => ({
+                ...serializeBatch(batch),
+                claimedByInvoiceNumber: invoiceNumbers.get(batch.credit?.usedByInvoiceId ?? "") ?? null,
+            })) });
         }
         if (search) {
             if (search.length < 2)

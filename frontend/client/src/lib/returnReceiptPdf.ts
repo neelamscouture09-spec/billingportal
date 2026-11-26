@@ -29,6 +29,7 @@
    billDiscountValue: string;
 
    status: "PENDING" | "CLAIMED" | "LEGACY_NO_CREDIT";
+   claimedByInvoiceNumber?: string | null;
    claimedAt?: string | null;
 
    items: Array<{
@@ -499,6 +500,16 @@
        left,
        summaryY + 29 + offset
      );
+
+     if (info.status === "PENDING" && info.settlementPaise > 0) {
+       font(6.5);
+       draw("Present this receipt at checkout to use the return credit.", left, summaryY + 34 + offset);
+     }
+
+     if (info.claimedByInvoiceNumber) {
+       font(6.5);
+       draw("Claimed on " + info.claimedByInvoiceNumber, left, summaryY + 34 + offset);
+     }
 
      if (info.claimedAt) {
        font(6.5);

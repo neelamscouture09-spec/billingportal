@@ -18,6 +18,7 @@ import { buildReturnReceiptPdf, type ReturnReceipt } from "@/lib/returnReceiptPd
 
 const API = (import.meta.env.VITE_API_BASE_URL || "https://billingportal-kappa.vercel.app").replace(/\/+$/, "");
 
+
 type SaleItem = {
 
   id: string; productId: string; productName: string; barcode: string; size: string;
@@ -138,7 +139,7 @@ export default function Returns() {
 
   const [printingId, setPrintingId] = useState<string | null>(null);
 
-  const [confirmation, setConfirmation] = useState<"return" | string | null>(null);
+  const [confirmation, setConfirmation] = useState<"return" | null>(null);
 
   const [lastSaved, setLastSaved] = useState<ReturnReceipt | null>(null);
 
@@ -159,7 +160,7 @@ export default function Returns() {
       if (range.to && day > range.to) return false;
       if (statusFilter !== "ALL" && r.status !== statusFilter) return false;
       if (!q) return true;
-      return [r.returnNumber, r.invoiceNumber, r.customerName, r.customerPhone,
+      return [r.returnNumber, r.invoiceNumber, r.claimedByInvoiceNumber, r.customerName, r.customerPhone,
         ...r.items.flatMap(item => [item.name, item.barcode])]
         .some(part => (part || "").toLowerCase().includes(q));
     }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -197,6 +198,7 @@ export default function Returns() {
         "Return No": r.returnNumber, "Return Date (IST)": showDate(r.createdAt),
         "Original Invoice": r.invoiceNumber, "Customer": r.customerName,
         "Phone": r.customerPhone, "Status": r.status,
+        "Claimed on Invoice": r.claimedByInvoiceNumber ?? "",
         "Claimed Date (IST)": r.claimedAt ? showDate(r.claimedAt) : "",
         "Product Lines": r.items.length, "Units Returned": r.items.reduce((n, i) => n + i.quantity, 0),
         "Original Returned Value (Rs)": r.status === "LEGACY_NO_CREDIT" ? "" : Number(rupees(r.originalReturnedGrossPaise)),
@@ -284,7 +286,7 @@ export default function Returns() {
       summaryLines.forEach(([label,value]) => line(label,value));
       y += 2;
       doc.setFont("helvetica","italic"); doc.setFontSize(7); doc.setTextColor(...muted);
-      doc.text("Claim status is marked manually. Old stock-only returns are counted but excluded from monetary totals.", M, y);
+      doc.text("Claims are recorded at checkout. Monetary totals cover returns with settlement records.", M, y);
       y += 10;
       heading("Return bills (filtered)");
       const heads = ["RETURN / DATE", "ORIGINAL INVOICE", "CUSTOMER", "LINES / UNITS", "ORIGINAL", "DISCOUNTS", "SETTLEMENT", "STATUS"];
@@ -483,28 +485,6 @@ export default function Returns() {
 
   }
 
-  async function claimReturn(id: string) {
-
-    if (saving) return;
-
-    setSaving(true);
-
-    try {
-
-      await api(`/api/returns/${encodeURIComponent(id)}/claim`, { method: "POST" });
-
-      setConfirmation(null);
-
-      toast.success("Return marked Claimed. This record cannot be claimed again.");
-
-      await loadHistory();
-
-    } catch (e) { toast.error(e instanceof Error ? e.message : "Claim unsuccessful"); }
-
-    finally { setSaving(false); }
-
-  }
-
   async function openReceipt(item: ReturnReceipt) {
 
     // Open synchronously from the button click to avoid browser popup blockers.
@@ -539,7 +519,7 @@ export default function Returns() {
 
     <div className="page-heading"><div><div className="eyebrow">AFTER-SALES</div><h1>Product returns</h1>
 
-      <p>Save returns, print settlement receipts, and manually mark used credits Claimed. No cash refunds.</p></div></div>
+      <p>Save returns and print settlement receipts for customers to redeem in Billing.</p></div></div>
 
     <section className="panel" style={{ padding: 20, marginBottom: 16 }}>
 
@@ -677,7 +657,7 @@ export default function Returns() {
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14 }}>
 
-        <div><h2 style={{ fontSize: 18, fontWeight: 700 }}>Saved return history</h2><p>Print any return or mark a pending return as Claimed after the new purchase.</p></div>
+        <div><h2 style={{ fontSize: 18, fontWeight: 700 }}>Saved return history</h2><p>Print a return receipt or see which sales invoice claimed the credit.</p></div>
 
         <button className="btn-outline" type="button" disabled={loadingHistory} onClick={() => void loadHistory()}><RefreshCw size={15}/> Refresh</button>
 
@@ -744,13 +724,12 @@ export default function Returns() {
 
           <td><strong>{r.status === "LEGACY_NO_CREDIT" ? "—" : formatINR(r.settlementPaise)}</strong></td>
 
-          <td><span className="badge">{r.status === "PENDING" ? "Pending" : r.status === "CLAIMED" ? "Claimed" : "Old stock-only return"}</span></td>
+          <td><span className="badge">{r.status === "PENDING" ? "Pending" : r.status === "CLAIMED" ? "Claimed" : "Old stock-only return"}</span>{r.claimedAt && <div className="table-sub">{showDate(r.claimedAt)}</div>}{r.claimedByInvoiceNumber && <div className="table-sub">{r.claimedByInvoiceNumber}</div>}</td>
 
           <td><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
 
             <button className="btn-outline" type="button" disabled={printingId === r.id} onClick={() => void openReceipt(r)}><Printer size={14}/> Print</button>
 
-            {r.status === "PENDING" && <button className="btn-primary" type="button" disabled={saving} onClick={() => setConfirmation(r.id)}>Claim</button>}
 
           </div></td>
 
@@ -771,16 +750,6 @@ export default function Returns() {
         <div className="modal-footer"><button className="btn-outline" disabled={saving} onClick={() => setConfirmation(null)}>Cancel</button>
 
           <button className="btn-primary" disabled={saving} onClick={() => void saveReturn()}>{saving ? "Saving..." : "Confirm and save"}</button></div></div>
-
-    </ActionDialog>}
-
-    {confirmation && confirmation !== "return" && <ActionDialog title="Mark return credit as Claimed?" description="Only do this after completing the new purchase with the manually entered returned discount." onClose={() => { if (!saving) setConfirmation(null); }}>
-
-      <div className="modal-body"><p>Once claimed, this return record cannot be claimed again. Make sure the credit was adjusted in the new purchase first.</p>
-
-        <div className="modal-footer"><button className="btn-outline" disabled={saving} onClick={() => setConfirmation(null)}>Cancel</button>
-
-          <button className="btn-primary" disabled={saving} onClick={() => void claimReturn(confirmation)}>{saving ? "Saving..." : "Yes, mark Claimed"}</button></div></div>
 
     </ActionDialog>}
 

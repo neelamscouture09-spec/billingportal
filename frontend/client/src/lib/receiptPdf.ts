@@ -24,6 +24,7 @@ export type ReceiptInvoice = {
   productDiscountPaise: number;
   billDiscountPaise: number;
   returnedDiscountPaise?: number;
+  returnReceiptNumber?: string | null;
   totalDiscountPaise: number;
   totalPaise: number;
   paidPaise: number;
@@ -199,7 +200,7 @@ export async function buildReceiptPdf(invoice: ReceiptInvoice, includeBackground
 
     doc.setFontSize(7.6);
 
-    draw(dateLabel(invoice.invoiceDate), right, invoiceBaseline, "right");
+    draw(dateLabel(invoice.invoiceDate), right - 4, invoiceBaseline, "right");
 
     if (pages.length > 1) {
 
@@ -396,7 +397,7 @@ export async function buildReceiptPdf(invoice: ReceiptInvoice, includeBackground
 
     if (hasReturnedCredit) {
 
-      summaryRow("Returned discount", `- ${money(returnedAmount(invoice))}`, summaryY + 16);
+      summaryRow(invoice.returnReceiptNumber ? "Return credit " + invoice.returnReceiptNumber : "Return credit", `- ${money(returnedAmount(invoice))}`, summaryY + 16);
 
     }
 
